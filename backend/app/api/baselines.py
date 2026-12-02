@@ -16,7 +16,8 @@ from app.models.session import StudentStageProgress
 from app.models.user import User, UserRole, StudentProfile
 from app.models.classroom import EducationalVideo
 from app.schemas.baseline import BaselineResponse, BaselineUploadResult
-from app.core.supabase_storage import upload_to_supabase, get_public_url
+from app.core.supabase_storage import upload_to_supabase, upload_file_to_supabase_streaming, get_public_url
+from app.core.media_optimizer import optimize_image_bytes, compress_video_file
 
 router = APIRouter()
 
@@ -117,26 +118,21 @@ async def upload_baseline_video(
         except Exception as d_err:
             safe_log(f"[Desktop Video Sync Note]: {d_err}")
 
-    # 3c. Cloud Sync: upload video to Supabase Storage (dual-mode)
-    try:
-        with open(storage_video_path, "rb") as f_vid:
-            v_bytes = f_vid.read()
-        await upload_to_supabase("videos", video_filename, v_bytes)
-    except Exception as sup_v_err:
-        safe_log(f"[Supabase Upload Warning - Video]: {sup_v_err}")
-
-    # 3b. Save custom photo/thumbnail if provided, or auto-extract from video
+    # 3b. Save custom photo/thumbnail if provided, or auto-extract from video (compressed to ~40-60 KB)
     try:
         if photo and photo.filename:
             p_ext = os.path.splitext(photo.filename)[1].lower() or ".png"
-            photo_bytes = await photo.read()
+            raw_photo_bytes = await photo.read()
+            photo_bytes = optimize_image_bytes(raw_photo_bytes, ext=p_ext, max_width=480)
+            png_bytes = photo_bytes if p_ext == ".png" else optimize_image_bytes(raw_photo_bytes, ext=".png", max_width=480)
             for name in [f"thumb_{stage_id}{p_ext}", f"{stage_id}{p_ext}", f"{resolved_sign_id}{p_ext}", f"thumb_{sign_name}.png", f"{sign_name}.png", f"thumb_{resolved_sign_id}.png"]:
+                out_data = png_bytes if name.endswith(".png") else photo_bytes
                 with open(os.path.join(STORAGE_THUMBNAILS_DIR, name), "wb") as fb:
-                    fb.write(photo_bytes)
+                    fb.write(out_data)
                 if HAS_DESKTOP:
                     try:
                         with open(os.path.join(PUBLIC_THUMBNAILS_DIR, name), "wb") as fp:
-                            fp.write(photo_bytes)
+                            fp.write(out_data)
                     except Exception:
                         pass
         else:
@@ -153,20 +149,25 @@ async def upload_baseline_video(
                             ret, frame = cap.read()
                         cap.release()
                         if ret and frame is not None:
-                            for name in [f"thumb_{stage_id}.png", f"{stage_id}.png", f"thumb_{sign_name}.png", f"{sign_name}.png", f"thumb_{resolved_sign_id}.png"]:
-                                cv2.imwrite(os.path.join(STORAGE_THUMBNAILS_DIR, name), frame)
-                                if HAS_DESKTOP:
-                                    try:
-                                        cv2.imwrite(os.path.join(PUBLIC_THUMBNAILS_DIR, name), frame)
-                                    except Exception:
-                                        pass
+                            ok_enc, buf = cv2.imencode(".png", frame)
+                            if ok_enc:
+                                opt_png = optimize_image_bytes(buf.tobytes(), ext=".png", max_width=480)
+                                for name in [f"thumb_{stage_id}.png", f"{stage_id}.png", f"thumb_{sign_name}.png", f"{sign_name}.png", f"thumb_{resolved_sign_id}.png"]:
+                                    with open(os.path.join(STORAGE_THUMBNAILS_DIR, name), "wb") as ft:
+                                        ft.write(opt_png)
+                                    if HAS_DESKTOP:
+                                        try:
+                                            with open(os.path.join(PUBLIC_THUMBNAILS_DIR, name), "wb") as fp:
+                                                fp.write(opt_png)
+                                        except Exception:
+                                            pass
                 except Exception as th_err:
                     pass
             await asyncio.to_thread(extract_thumb)
     except Exception as img_err:
         pass
 
-    # 3d. Cloud Sync: upload thumbnail to Supabase Storage
+    # 3d. Cloud Sync: upload canonical compressed thumbnail(s) to Supabase Storage (no redundant duplicates)
     try:
         t_cand = os.path.join(STORAGE_THUMBNAILS_DIR, f"{resolved_sign_id}.png")
         if not os.path.exists(t_cand):
@@ -174,10 +175,11 @@ async def upload_baseline_video(
         if os.path.exists(t_cand):
             with open(t_cand, "rb") as f_th:
                 t_bytes = f_th.read()
-            await upload_to_supabase("thumbnails", f"{resolved_sign_id}.png", t_bytes)
-            await upload_to_supabase("thumbnails", f"{stage_id}.png", t_bytes)
-            if sign_name:
-                await upload_to_supabase("thumbnails", f"{sign_name}.png", t_bytes)
+            canonical_thumbs = {f"{resolved_sign_id}.png"}
+            if stage_id != resolved_sign_id:
+                canonical_thumbs.add(f"{stage_id}.png")
+            for t_name in canonical_thumbs:
+                await upload_to_supabase("thumbnails", t_name, t_bytes, "image/png")
     except Exception as sup_th_err:
         safe_log(f"[Supabase Upload Warning - Thumbnail]: {sup_th_err}")
 
@@ -186,7 +188,7 @@ async def upload_baseline_video(
     storage_json_path = os.path.join(STORAGE_BASELINES_DIR, target_json_filename)
     desktop_json_path = os.path.join(BASELINES_DIR, target_json_filename) if HAS_DESKTOP else None
 
-    # 5. Execute extraction: in worker thread to prevent event loop starvation on Windows Proactor
+    # 5. Execute extraction FIRST on original uncompressed video (preserves 100% MediaPipe accuracy)
     extract_result = None
     try:
         from app.core.extract_baseline import extract_landmarks, _generate_fallback_baseline
@@ -199,6 +201,25 @@ async def upload_baseline_video(
             extract_result = _generate_fallback_baseline(storage_json_path, str(stage_id))
         except Exception as fb_err:
             safe_log(f"[Baseline Fallback Error]: {fb_err}")
+
+    # 5b. Compress video AFTER landmark extraction (720p CRF 28 if >2MB) & stream-upload to Supabase
+    try:
+        compressed_tmp = os.path.join(STORAGE_VIDEOS_DIR, f".tmp_opt_{stage_id}.mp4")
+        was_compressed = await asyncio.to_thread(compress_video_file, storage_video_path, compressed_tmp, 720, 28)
+        if was_compressed and os.path.exists(compressed_tmp):
+            os.replace(compressed_tmp, storage_video_path)
+            if desktop_video_path and os.path.normcase(os.path.abspath(desktop_video_path)) != os.path.normcase(os.path.abspath(storage_video_path)):
+                try:
+                    shutil.copyfile(storage_video_path, desktop_video_path)
+                except Exception:
+                    pass
+    except Exception as comp_err:
+        safe_log(f"[Video Compression Note]: {comp_err}")
+
+    try:
+        await upload_file_to_supabase_streaming("videos", video_filename, storage_video_path)
+    except Exception as sup_v_err:
+        safe_log(f"[Supabase Upload Warning - Video]: {sup_v_err}")
 
     # Ensure baseline JSON exists regardless of server MediaPipe/C++ constraints
     if not os.path.exists(storage_json_path) or os.path.getsize(storage_json_path) < 10:

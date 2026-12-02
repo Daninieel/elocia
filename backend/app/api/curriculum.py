@@ -63,8 +63,15 @@ def resolve_sign_photo(sign_id: Optional[int], stage_id: Optional[int] = None, s
 
     return f"/thumbnails/{sign_id}.png" if sign_id else None
 
-def remove_baseline_disk_files(video_filename: Optional[str], stage_id: Optional[int]):
-    """Safely delete video and baseline JSON files from disk."""
+def remove_baseline_disk_files(
+    video_filename: Optional[str],
+    stage_id: Optional[int],
+    sign_id: Optional[int] = None,
+    sign_name: Optional[str] = None,
+):
+    """Safely delete video, baseline JSON, and thumbnail files from local disk and Supabase Storage."""
+    from app.core.supabase_storage import delete_from_supabase_sync
+
     if video_filename:
         for folder in [PUBLIC_VIDEOS_DIR, STORAGE_VIDEOS_DIR]:
             vpath = os.path.join(folder, video_filename)
@@ -73,6 +80,11 @@ def remove_baseline_disk_files(video_filename: Optional[str], stage_id: Optional
                     os.remove(vpath)
                 except Exception:
                     pass
+        try:
+            delete_from_supabase_sync("videos", video_filename)
+        except Exception:
+            pass
+
     if stage_id is not None:
         json_name = f"baseline_{stage_id}.json"
         for folder in [
@@ -87,6 +99,24 @@ def remove_baseline_disk_files(video_filename: Optional[str], stage_id: Optional
                     os.remove(jpath)
                 except Exception:
                     pass
+        try:
+            delete_from_supabase_sync("baselines", json_name)
+        except Exception:
+            pass
+
+    # Clean up cloud thumbnails for removed sign/stage so they don't linger as orphans
+    thumb_keys = set()
+    if sign_id is not None:
+        thumb_keys.update({f"{sign_id}.png", f"thumb_{sign_id}.png", f"{sign_id}.jpg"})
+    if stage_id is not None:
+        thumb_keys.update({f"{stage_id}.png", f"thumb_{stage_id}.png", f"{stage_id}.jpg"})
+    if sign_name:
+        thumb_keys.update({f"{sign_name}.png", f"thumb_{sign_name}.png"})
+    for tk in thumb_keys:
+        try:
+            delete_from_supabase_sync("thumbnails", tk)
+        except Exception:
+            pass
 
 router = APIRouter(tags=["Curriculum & Progression"])
 
@@ -850,7 +880,7 @@ async def delete_curriculum_stage(stage_id: str, db: AsyncSession = Depends(get_
     # 2. Clean up associated baselines and evaluation attempts & disk files
     baselines_res = await db.execute(select(FSLBaseline).where(FSLBaseline.stage_id_new == stage_id_val))
     for b in baselines_res.scalars().all():
-        remove_baseline_disk_files(b.video_filename, b.stage_id)
+        remove_baseline_disk_files(b.video_filename, b.stage_id, b.sign_id, b.sign_name)
         if b.sign_id is not None:
             await db.execute(delete(EvaluationAttempt).where(EvaluationAttempt.sign_id == b.sign_id))
         if b.stage_id is not None:
@@ -889,8 +919,8 @@ async def delete_curriculum_sign(sign_id: str, db: AsyncSession = Depends(get_db
     if not b:
         raise HTTPException(status_code=404, detail="Sign baseline not found")
 
-    # 3. Purge physical video & baseline json files from backend & student-desktop
-    remove_baseline_disk_files(b.video_filename, b.stage_id)
+    # 3. Purge physical video & baseline json files from backend, student-desktop & Supabase
+    remove_baseline_disk_files(b.video_filename, b.stage_id, b.sign_id, b.sign_name)
 
     # 4. Clean up evaluation attempts referencing this sign
     if b.sign_id is not None:
@@ -943,7 +973,10 @@ async def upload_curriculum_sign_photo(sign_id: str, photo: UploadFile = File(..
         raise HTTPException(status_code=404, detail="Sign baseline not found")
 
     p_ext = os.path.splitext(photo.filename)[1].lower() or ".png"
-    photo_bytes = await photo.read()
+    raw_photo_bytes = await photo.read()
+    from app.core.media_optimizer import optimize_image_bytes
+    photo_bytes = optimize_image_bytes(raw_photo_bytes, ext=p_ext, max_width=480)
+    png_bytes = photo_bytes if p_ext == ".png" else optimize_image_bytes(raw_photo_bytes, ext=".png", max_width=480)
     resolved_id = b.sign_id or b.stage_id
 
     # Clean up any existing older variants across extensions to prevent shadowing
@@ -982,20 +1015,29 @@ async def upload_curriculum_sign_photo(sign_id: str, photo: UploadFile = File(..
         saved_names.add(f"thumb_{b.sign_name}.png")
 
     for name in saved_names:
+        out_data = png_bytes if name.endswith(".png") else photo_bytes
         with open(os.path.join(STORAGE_THUMBNAILS_DIR, name), "wb") as fb:
-            fb.write(photo_bytes)
+            fb.write(out_data)
         if HAS_DESKTOP:
             try:
                 with open(os.path.join(PUBLIC_THUMBNAILS_DIR, name), "wb") as fp:
-                    fp.write(photo_bytes)
+                    fp.write(out_data)
             except Exception:
                 pass
 
-    # Cloud Sync: upload thumbnail to Supabase Storage (dual-mode)
+    # Cloud Sync: upload ONLY canonical compressed thumbnail(s) to Supabase Storage (no 6x duplication)
     try:
         from app.core.supabase_storage import upload_to_supabase
-        for name in saved_names:
-            await upload_to_supabase("thumbnails", name, photo_bytes)
+        cloud_targets = set()
+        if resolved_id is not None:
+            cloud_targets.add((f"{resolved_id}{p_ext}", photo_bytes))
+            cloud_targets.add((f"{resolved_id}.png", png_bytes))
+        if b.stage_id is not None and b.stage_id != resolved_id:
+            cloud_targets.add((f"{b.stage_id}.png", png_bytes))
+        elif resolved_id is None and b.sign_name:
+            cloud_targets.add((f"{b.sign_name}{p_ext}", photo_bytes))
+        for cname, cbytes in cloud_targets:
+            await upload_to_supabase("thumbnails", cname, cbytes)
     except Exception as sup_err:
         print(f"[Supabase Thumbnail Upload Warning]: {sup_err}")
 

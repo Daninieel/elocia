@@ -12,6 +12,7 @@ from app.database.connection import get_db
 from app.models.classroom import Class, ClassStudent, EducationalVideo
 from app.models.user import User, StudentProfile
 from app.core.supabase_storage import upload_to_supabase, upload_file_to_supabase_streaming, delete_from_supabase_sync
+from app.core.media_optimizer import optimize_image_bytes
 import gc
 
 router = APIRouter(prefix="/classes", tags=["Classes & Rosters"])
@@ -301,16 +302,19 @@ async def upload_educational_video_file(
     os.makedirs(storage_thumb_dir, exist_ok=True)
     os.makedirs(public_thumb_dir, exist_ok=True)
 
-    # 1. Save local thumbnail file if uploaded and stream to Supabase (Zero RAM overhead)
+    # 1. Save local thumbnail file if uploaded (compressed) and stream to Supabase
     resolved_thumb_url = thumbnail_url
     if thumbnail and thumbnail.filename:
         thumb_ext = os.path.splitext(thumbnail.filename)[1].lower()
         if thumb_ext in [".png", ".jpg", ".jpeg", ".webp", ".svg"]:
+            from app.core.media_optimizer import optimize_image_bytes
+            raw_thumb_bytes = await thumbnail.read()
+            opt_thumb_bytes = optimize_image_bytes(raw_thumb_bytes, ext=thumb_ext, max_width=640)
             thumb_filename = f"thumb_{uuid.uuid4().hex[:8]}_{clean_title}{thumb_ext}"
             thumb_stor_path = os.path.join(storage_thumb_dir, thumb_filename)
             thumb_pub_path = os.path.join(public_thumb_dir, thumb_filename)
             with open(thumb_stor_path, "wb") as f_th:
-                shutil.copyfileobj(thumbnail.file, f_th)
+                f_th.write(opt_thumb_bytes)
             shutil.copyfile(thumb_stor_path, thumb_pub_path)
             resolved_thumb_url = f"/thumbnails/{thumb_filename}"
             try:
@@ -337,7 +341,7 @@ async def upload_educational_video_file(
         h264_pub_path = os.path.join(public_dir, h264_filename)
 
         raw_size = os.path.getsize(pub_path) if os.path.exists(pub_path) else 0
-        needs_compression = (ext != ".mp4") or (raw_size > 40 * 1024 * 1024)
+        needs_compression = (ext != ".mp4") or (raw_size > 15 * 1024 * 1024)
 
         if needs_compression:
             # Memory-capped single-threaded ultrafast 720p transcode (< 35MB RAM footprint)

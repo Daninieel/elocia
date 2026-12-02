@@ -167,7 +167,8 @@ def extract_minigame_baseline(video_url: Optional[str], game_type: str, word_ide
 async def upload_minigame_media(file: UploadFile = File(...)):
     """
     Upload an image or video asset for mini-games.
-    Returns the accessible URL for the uploaded file.
+    Automatically optimizes images/videos and uses content-hash deduplication
+    so re-uploading identical clips never consumes duplicate Supabase Storage.
     """
     if not file.filename:
         raise HTTPException(status_code=400, detail="No file provided")
@@ -179,15 +180,17 @@ async def upload_minigame_media(file: UploadFile = File(...)):
     file_bytes = await file.read()
 
     if ext in image_exts:
-        filename = f"img_{uuid.uuid4().hex[:10]}{ext}"
+        from app.core.media_optimizer import optimize_image_bytes, content_hash_filename
+        opt_bytes = optimize_image_bytes(file_bytes, ext=ext, max_width=640)
+        filename = content_hash_filename("img", opt_bytes, ext)
         destination = os.path.join(MINIGAME_IMAGES_DIR, filename)
         with open(destination, "wb") as buffer:
-            buffer.write(file_bytes)
+            buffer.write(opt_bytes)
 
-        # Dual-mode Cloud Sync: upload image to Supabase Storage (thumbnails folder)
+        # Dual-mode Cloud Sync: upload optimized deduplicated image to Supabase Storage (thumbnails folder)
         try:
             from app.core.supabase_storage import upload_to_supabase
-            await upload_to_supabase("thumbnails", filename, file_bytes)
+            await upload_to_supabase("thumbnails", filename, opt_bytes)
         except Exception as sup_err:
             logger.warning(f"[Supabase Storage Warning - Minigame Image]: {sup_err}")
 
@@ -197,10 +200,39 @@ async def upload_minigame_media(file: UploadFile = File(...)):
             "url": f"/minigames/images/{filename}"
         }
     elif ext in video_exts:
-        filename = f"vid_{uuid.uuid4().hex[:10]}{ext}"
-        destination = os.path.join(MINIGAME_VIDEOS_DIR, filename)
-        with open(destination, "wb") as buffer:
+        import asyncio
+        import hashlib
+        from app.core.media_optimizer import compress_video_file
+
+        tmp_raw = os.path.join(MINIGAME_VIDEOS_DIR, f"_tmp_{uuid.uuid4().hex[:10]}{ext}")
+        tmp_cmp = os.path.join(MINIGAME_VIDEOS_DIR, f"_cmp_{uuid.uuid4().hex[:10]}.mp4")
+        with open(tmp_raw, "wb") as buffer:
             buffer.write(file_bytes)
+
+        final_src = tmp_raw
+        final_ext = ext
+        try:
+            compressed = await asyncio.to_thread(compress_video_file, tmp_raw, tmp_cmp, 720, 28)
+            if compressed and os.path.exists(tmp_cmp):
+                final_src = tmp_cmp
+                final_ext = ".mp4"
+        except Exception as cmp_err:
+            logger.warning(f"[Minigame Video Compression Note]: {cmp_err}")
+
+        # Deterministic SHA-256 content-hash filename prevents duplicate uploads
+        hasher = hashlib.sha256()
+        with open(final_src, "rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                hasher.update(chunk)
+        filename = f"vid_{hasher.hexdigest()[:12]}{final_ext}"
+        destination = os.path.join(MINIGAME_VIDEOS_DIR, filename)
+        os.replace(final_src, destination)
+        for leftover in (tmp_raw, tmp_cmp):
+            if os.path.exists(leftover) and os.path.abspath(leftover) != os.path.abspath(destination):
+                try:
+                    os.remove(leftover)
+                except Exception:
+                    pass
 
         # Copy to desktop public videos directory if it exists
         if os.path.exists(DESKTOP_PUBLIC_VIDEOS):
@@ -209,10 +241,10 @@ async def upload_minigame_media(file: UploadFile = File(...)):
             except Exception:
                 pass
 
-        # Dual-mode Cloud Sync: upload video to Supabase Storage (videos folder)
+        # Dual-mode Cloud Sync: stream-upload deduplicated video to Supabase Storage (videos folder)
         try:
-            from app.core.supabase_storage import upload_to_supabase
-            await upload_to_supabase("videos", filename, file_bytes)
+            from app.core.supabase_storage import upload_file_to_supabase_streaming
+            await upload_file_to_supabase_streaming("videos", filename, destination)
         except Exception as sup_err:
             logger.warning(f"[Supabase Storage Warning - Minigame Video]: {sup_err}")
 
@@ -605,16 +637,72 @@ async def delete_minigame_config(
     hard_delete: bool = Query(False, description="Whether to permanently remove the config"),
     db: AsyncSession = Depends(get_db)
 ):
-    result = await db.execute(select(MiniGameConfig).where(MiniGameConfig.id == config_id))
+    result = await db.execute(
+        select(MiniGameConfig)
+        .options(
+            selectinload(MiniGameConfig.see_it_sign_it_items),
+            selectinload(MiniGameConfig.puzzle_sign_items),
+            selectinload(MiniGameConfig.magic_fingers_items),
+        )
+        .where(MiniGameConfig.id == config_id)
+    )
     config = result.scalar_one_or_none()
     if not config:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Game configuration not found")
-    
+
+    candidate_images = set()
+    candidate_videos = set()
     if hard_delete:
+        def _collect_url(val: Optional[str], is_video: bool):
+            if not val:
+                return
+            base = val.strip().split("?")[0].rstrip("/").split("/")[-1]
+            if base:
+                (candidate_videos if is_video else candidate_images).add(base)
+
+        for it in config.see_it_sign_it_items or []:
+            _collect_url(it.objective_image_url, False)
+            _collect_url(it.reference_video_url, True)
+        for it in config.puzzle_sign_items or []:
+            _collect_url(it.word_one_image_url, False)
+            _collect_url(it.word_two_image_url, False)
+            _collect_url(it.word_form_image_url, False)
+            _collect_url(it.reference_video_url, True)
+        for it in config.magic_fingers_items or []:
+            _collect_url(it.objective_image_url, False)
+            _collect_url(it.reference_video_url, True)
+            _collect_url(it.reference_video_url_2, True)
+
         await db.delete(config)
     else:
         config.is_active = False
     await db.commit()
+
+    # After commit, delete any media files no longer referenced by any remaining mini-game item
+    if hard_delete and (candidate_images or candidate_videos):
+        try:
+            still_used = set()
+            for model, cols in [
+                (SeeItSignItItem, [SeeItSignItItem.objective_image_url, SeeItSignItItem.reference_video_url]),
+                (PuzzleSignItem, [PuzzleSignItem.word_one_image_url, PuzzleSignItem.word_two_image_url, PuzzleSignItem.word_form_image_url, PuzzleSignItem.reference_video_url]),
+                (MagicFingersItem, [MagicFingersItem.objective_image_url, MagicFingersItem.reference_video_url, MagicFingersItem.reference_video_url_2]),
+            ]:
+                rows = (await db.execute(select(*cols))).all()
+                for row in rows:
+                    for v in row:
+                        if v:
+                            still_used.add(str(v).strip().split("?")[0].rstrip("/").split("/")[-1])
+
+            from app.core.supabase_storage import delete_from_supabase
+            for fname in candidate_images - still_used:
+                if fname.startswith("img_"):
+                    await delete_from_supabase("thumbnails", fname)
+            for fname in candidate_videos - still_used:
+                if fname.startswith("vid_"):
+                    await delete_from_supabase("videos", fname)
+        except Exception as cleanup_err:
+            logger.warning(f"[Supabase Storage Cleanup Warning - Minigame Delete]: {cleanup_err}")
+
     return {"status": "deleted" if hard_delete else "deactivated", "config_id": str(config_id)}
 
 
