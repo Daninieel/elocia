@@ -1,4 +1,4 @@
-.app-layout {
+.lesson-nav-layout {
   display: flex;
   height: 100vh;
   height: 100dvh;
@@ -9,7 +9,7 @@
   padding: 0;
 }
 
-.main-content-area {
+.lesson-nav-main {
   margin-left: clamp(180px, 16vw, 240px); 
   width: calc(100% - clamp(180px, 16vw, 240px));
   height: 100vh;
@@ -18,25 +18,26 @@
   position: relative;
   overflow-y: auto; 
   overflow-x: hidden; 
+  scroll-behavior: smooth;
 }
 
 
-.clouds-wrapper {
-  position: absolute; 
+.lesson-nav-layout .clouds-wrapper {
+  position: fixed;
   top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%; 
+  left: clamp(180px, 16vw, 240px);
+  right: 0;
+  bottom: 0;
   overflow: hidden; 
   pointer-events: none;
   z-index: 0;
 }
 
-.bg-decor {
+.lesson-nav-layout .bg-decor {
   position: absolute; 
 }
 
-.sun { 
+.lesson-nav-layout .sun { 
   width: 256px; 
   height: 256px; 
   top: 30px; 
@@ -49,34 +50,34 @@
   100% { transform: translate(-300px, 0px); } 
 }
 
-.cloud-1 {
+.lesson-nav-layout .cloud-1 {
   width: 139px; height: 101px; top: 15%; left: 0; 
   animation: floatAndBob 30s linear infinite; 
   animation-delay: -5s; 
 }
 
-.cloud-2 { 
+.lesson-nav-layout .cloud-2 { 
   width: 251px; height: 161px; top: 5%; left: 0;
   animation: floatAndBob 40s linear infinite; 
   animation-delay: -15s; 
   z-index: 1; 
 }
 
-.cloud-3 { 
+.lesson-nav-layout .cloud-3 { 
   width: 180px; height: auto; top: 35%; left: 0;
   animation: floatAndBob 50s linear infinite; 
   animation-delay: -25s; 
   opacity: 0.7; 
 }
 
-.cloud-5 { 
+.lesson-nav-layout .cloud-5 { 
   width: 120px; height: auto; bottom: 45%; left: 0;
   animation: floatAndBob 55s linear infinite; 
   animation-delay: -45s; 
   opacity: 0.5; 
 }
 
-.cloud-6 { 
+.lesson-nav-layout .cloud-6 { 
   width: 200px; height: 107px; bottom: 8%; left: 0;
   animation: floatAndBob 45s linear infinite; 
   animation-delay: -55s; 

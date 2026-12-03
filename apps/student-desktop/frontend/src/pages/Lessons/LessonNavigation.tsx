@@ -171,10 +171,10 @@ export default function LessonNavigation({ onNavigate, unlockedStages, onStartLe
   const validSections = curriculumData.filter(section => section.units && section.units.some(u => u.stages && u.stages.length > 0));
 
   return (
-    <div className="app-layout">
+    <div className="lesson-nav-layout">
       <Navbar onNavigate={onNavigate} activeTab="learn" />
 
-      <div className="main-content-area">
+      <div className="lesson-nav-main">
 
         <div className="clouds-wrapper">
           <img src={sunImg} alt="Sun" className="bg-decor sun" />

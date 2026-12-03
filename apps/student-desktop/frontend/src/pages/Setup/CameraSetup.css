@@ -1,4 +1,4 @@
-.app-layout {
+.camera-setup-layout {
   display: flex;
   width: 100vw;
   height: 100vh;
@@ -8,15 +8,17 @@
   padding: 0;
 }
 
-.main-content-area {
-  width: 100vw;
+.camera-setup-main {
+  margin-left: clamp(180px, 16vw, 240px);
+  width: calc(100% - clamp(180px, 16vw, 240px));
   height: 100vh;
+  height: 100dvh;
   background-color: #69DCFF;
   position: relative;
   overflow: hidden;
 }
 
-.clouds-wrapper {
+.camera-setup-layout .clouds-wrapper {
   position: absolute;
   inset: 0;
   overflow: hidden;
@@ -24,11 +26,11 @@
   z-index: 0;
 }
 
-.bg-decor {
+.camera-setup-layout .bg-decor {
   position: absolute;
 }
 
-.sun {
+.camera-setup-layout .sun {
   width: 240px;
   height: 240px;
   top: 25px;
@@ -41,18 +43,18 @@
   100% { transform: translate(-300px, 0px); }
 }
 
-.cloud-1 { width: 139px; height: 101px; top: 12%; left: 0; animation: floatAndBob 30s linear infinite; animation-delay: -5s; }
-.cloud-2 { width: 251px; height: 161px; top: 4%;  left: 0; animation: floatAndBob 40s linear infinite; animation-delay: -15s; z-index: 1; }
-.cloud-3 { width: 180px; height: auto;  top: 32%; left: 0; animation: floatAndBob 50s linear infinite; animation-delay: -25s; opacity: 0.7; }
-.cloud-5 { width: 120px; height: auto;  bottom: 48%; left: 0; animation: floatAndBob 55s linear infinite; animation-delay: -45s; opacity: 0.5; }
-.cloud-6 { width: 200px; height: 107px; bottom: 32%; left: 0; animation: floatAndBob 45s linear infinite; animation-delay: -55s; }
+.camera-setup-layout .cloud-1 { width: 139px; height: 101px; top: 12%; left: 0; animation: floatAndBob 30s linear infinite; animation-delay: -5s; }
+.camera-setup-layout .cloud-2 { width: 251px; height: 161px; top: 4%;  left: 0; animation: floatAndBob 40s linear infinite; animation-delay: -15s; z-index: 1; }
+.camera-setup-layout .cloud-3 { width: 180px; height: auto;  top: 32%; left: 0; animation: floatAndBob 50s linear infinite; animation-delay: -25s; opacity: 0.7; }
+.camera-setup-layout .cloud-5 { width: 120px; height: auto;  bottom: 48%; left: 0; animation: floatAndBob 55s linear infinite; animation-delay: -45s; opacity: 0.5; }
+.camera-setup-layout .cloud-6 { width: 200px; height: 107px; bottom: 32%; left: 0; animation: floatAndBob 45s linear infinite; animation-delay: -55s; }
 
 .grass-strip {
   position: absolute;
   bottom: 212px;
   left: 50%;
   transform: translateX(-50%);
-  width: 100vw;
+  width: 100%;
   height: 300px;
   object-fit: fill;
   object-position: bottom center;
@@ -172,16 +174,32 @@
   border-color: #388E3C;
 }
 
-.crosshair-guide {
+.framing-guide-svg {
   position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  width: 250px;
-  height: 310px;
-  border: 3px dashed rgba(255, 255, 255, 0.75);
-  border-radius: 140px;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   pointer-events: none;
+  z-index: 3;
+  transition: stroke 0.25s ease, opacity 0.25s ease;
+}
+
+.framing-guide-svg ellipse,
+.framing-guide-svg path {
+  stroke: rgba(255, 255, 255, 0.72);
+  transition: stroke 0.25s ease;
+}
+
+.framing-guide-perfect ellipse,
+.framing-guide-perfect path {
+  stroke: rgba(74, 222, 128, 0.92);
+}
+
+.framing-guide-too-close ellipse,
+.framing-guide-too-close path,
+.framing-guide-too-far ellipse,
+.framing-guide-too-far path {
+  stroke: rgba(251, 159, 52, 0.88);
 }
 
 .stage-mascot-column {

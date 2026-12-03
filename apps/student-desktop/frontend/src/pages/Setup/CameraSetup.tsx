@@ -49,6 +49,7 @@ export default function CameraSetup({ onDone, onCancel }: CameraSetupProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [step, setStep] = useState<SetupStep>('setup');
+  const [statusMessage, setStatusMessage] = useState<string>('');
   const [wsConnected, setWsConnected] = useState<boolean>(false);
 
   const isCameraActive = step !== 'setup';
@@ -111,6 +112,9 @@ export default function CameraSetup({ onDone, onCancel }: CameraSetupProps) {
             const data = JSON.parse(event.data);
             if (data.status && !cancelled) {
               setStep((prev) => (prev === 'setup' ? prev : (data.status as SetupStep)));
+              if (typeof data.message === 'string' && data.message.trim()) {
+                setStatusMessage(data.message);
+              }
             }
           } catch (err) {
             console.error('WebSocket parse error:', err);
@@ -192,9 +196,9 @@ export default function CameraSetup({ onDone, onCancel }: CameraSetupProps) {
   const isNextActive = step === 'setup' || (step === 'perfect' && wsConnected);
 
   return (
-    <div className="app-layout">
+    <div className="camera-setup-layout">
       <Navbar />
-      <div className="main-content-area">
+      <div className="camera-setup-main">
 
         <div className="clouds-wrapper">
           <img src={sunImg} alt="" className="bg-decor sun" />
@@ -227,24 +231,53 @@ export default function CameraSetup({ onDone, onCancel }: CameraSetupProps) {
               ) : (
                 <>
                   {step === 'not-detected' && (
-                    <div className="top-warning-tag">{"\u26A0\uFE0F"} No person detected! Please step into the frame.</div>
+                    <div className="top-warning-tag">
+                      {"\u26A0\uFE0F"} {statusMessage || "No person detected! Please step into the frame."}
+                    </div>
                   )}
                   {step === 'too-close' && (
-                    <div className="top-warning-tag">{"\u26A0\uFE0F"} You're too close! Please step back a bit.</div>
+                    <div className="top-warning-tag">
+                      {"\u26A0\uFE0F"} {statusMessage || "You're too close! Please step back a bit."}
+                    </div>
                   )}
                   {step === 'too-far' && (
-                    <div className="top-warning-tag">{"\u26A0\uFE0F"} You're too far! Please come closer.</div>
+                    <div className="top-warning-tag">
+                      {"\u26A0\uFE0F"} {statusMessage || "You're too far! Please come closer."}
+                    </div>
                   )}
                   {step === 'perfect' && (
                     <div className="top-warning-tag tag-perfect">
-                      {"\u2728"} Perfect distance! You're ready.
+                      {"\u2728"} {statusMessage || "Perfect distance! You're ready."}
                     </div>
                   )}
                 </>
               )}
               <div className="live-badge-tag">LIVE FEED</div>
               <video ref={videoRef} autoPlay playsInline muted className="actual-webcam-stream" />
-              <div className="crosshair-guide" />
+              <svg
+                className={`framing-guide-svg framing-guide-${step}`}
+                viewBox="0 0 800 550"
+                fill="none"
+                xmlns="http://www.w3.org/2000/svg"
+                aria-hidden="true"
+              >
+                {/* Head oval aligned to ideal nose_y ~0.35-0.42 */}
+                <ellipse
+                  cx="400"
+                  cy="205"
+                  rx="78"
+                  ry="98"
+                  strokeWidth="4"
+                  strokeDasharray="10 8"
+                />
+                {/* Upper shoulders & chest signing zone guide */}
+                <path
+                  d="M210 505 C215 390, 275 335, 345 322 C370 338, 430 338, 455 322 C525 335, 585 390, 590 505"
+                  strokeWidth="4"
+                  strokeDasharray="10 8"
+                  strokeLinecap="round"
+                />
+              </svg>
             </div>
           )}
         </div>
@@ -277,6 +310,7 @@ export default function CameraSetup({ onDone, onCancel }: CameraSetupProps) {
             className={`split-btn okay-btn-side ${isNextActive ? 'active-green' : 'disabled-state'}`}
             onClick={() => {
               if (step === 'setup') {
+                setStatusMessage('');
                 setStep('not-detected');
               } else if (step === 'perfect') {
                 stopMediaStream(streamRef.current, videoRef.current);

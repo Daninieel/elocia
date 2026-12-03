@@ -55,7 +55,7 @@ from fastapi.staticfiles import StaticFiles
 from threading import Thread
 
 from inference import evaluate_sign
-from services.camera_check import analyze_camera_frame
+from services.camera_check import CameraFramingAnalyzer
 from services.analytics_logger import log_evaluation_attempt, init_analytics_log
 import time
 
@@ -131,6 +131,7 @@ async def save_app_config(payload: dict):
 @app.websocket("/ws/camera-check")
 async def camera_check_endpoint(websocket: WebSocket):
     await websocket.accept()
+    analyzer = CameraFramingAnalyzer()
     try:
         while True:
             data = await websocket.receive_text()
@@ -147,16 +148,19 @@ async def camera_check_endpoint(websocket: WebSocket):
             if frame is None:
                 continue
 
-            status, message = analyze_camera_frame(frame)
+            status, message, metrics = analyzer.analyze(frame)
 
             await websocket.send_json({
                 "status": status,
-                "message": message
+                "message": message,
+                "metrics": metrics,
             })
     except WebSocketDisconnect:
         pass
     except Exception as e:
         print(f"Alignment WebSocket error: {e}")
+    finally:
+        analyzer.close()
 
 
 student_sequence = []
